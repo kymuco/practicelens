@@ -85,6 +85,16 @@ The runner rejects:
 
 This prevents accidental reuse from artificially lowering the observed repeatability spread.
 
+### Safe export
+
+Use a fresh `--out` path for every session, preferably outside the repository. Existing output files and symlinks are never overwritten. Complete JSON is first written to a temporary file and published through an exclusive same-filesystem hard link. Filesystems without hard-link support fail rather than falling back to destructive writes. Abrupt termination may leave a temporary file; crash durability is not guaranteed.
+
+### Privacy and provenance
+
+Use non-sensitive `--session-label` and `PRACTICELENS_INSTRUMENT_REVISION` tokens: 1-64 ASCII characters, beginning with a letter or digit, followed only by letters, digits, periods, underscores, or hyphens. These restrictions do not automatically remove personal information from otherwise valid tokens. Keep private audio and recording notes outside the repository.
+
+The revision is operator-supplied, not independently discovered or verified. An absent revision remains unknown. Record actual recording conditions separately in private notes. A successful export is not evidence of completed human validation, population repeatability, or longitudinal skill improvement.
+
 ## Exported evidence
 
 The JSON artifact contains:
