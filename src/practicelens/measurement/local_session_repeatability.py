@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import statistics
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,7 +56,10 @@ def run_local_session_repeatability(
 ) -> LocalSessionRepeatabilityResult:
     """Analyze independent within-session takes and write privacy-bounded evidence."""
 
+    _validate_export_metadata(session_label, code_revision)
     _validate_local_repeatability_sources(reference_path, take_paths)
+    if out_path.exists() or out_path.is_symlink():
+        raise FileExistsError(f"output already exists: {out_path}")
 
     pipeline = OfflineReferenceAnalysisPipeline()
     observations: list[LocalSessionTakeObservation] = []
@@ -85,11 +91,7 @@ def run_local_session_repeatability(
         code_revision=code_revision,
         config=config,
     )
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(
-        json.dumps(summary, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    _write_new_evidence(out_path, summary)
     return LocalSessionRepeatabilityResult(
         summary_path=out_path,
         observations=tuple(observations),
@@ -106,6 +108,7 @@ def local_session_repeatability_payload(
 ) -> dict[str, object]:
     """Build the R0.5b compact evidence payload from analyzed takes."""
 
+    _validate_export_metadata(session_label, code_revision)
     if len(observations) < LOCAL_SESSION_REPEATABILITY_MIN_TAKES:
         raise ValueError(
             "local session repeatability requires at least "
@@ -262,6 +265,28 @@ def _validate_local_repeatability_sources(
                 "R0.5b requires independent performances"
             )
         seen[digest] = index
+
+
+def _validate_export_metadata(session_label: str | None, code_revision: str | None) -> None:
+    for name, value in (("session_label", session_label), ("code_revision", code_revision)):
+        if value is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", value):
+            raise ValueError(f"{name} must be a non-sensitive ASCII token of 1-64 characters")
+
+
+def _write_new_evidence(out_path: Path, summary: dict[str, object]) -> None:
+    payload = json.dumps(summary, indent=2, sort_keys=True) + "\n"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=out_path.parent, delete=False
+        ) as stream:
+            temporary_path = Path(stream.name)
+            stream.write(payload)
+        os.link(temporary_path, out_path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 def _sha256_file(path: Path) -> str:

@@ -10,7 +10,9 @@ from practicelens.measurement.local_session_repeatability import (
     LocalSessionTakeObservation,
     _measurement_repeatability_stats,
     _validate_local_repeatability_sources,
+    _write_new_evidence,
     local_session_repeatability_payload,
+    run_local_session_repeatability,
 )
 
 
@@ -143,3 +145,69 @@ def test_source_validation_rejects_reference_reused_as_take(tmp_path: Path) -> N
 
     with pytest.raises(ValueError, match="byte-identical to the reference"):
         _validate_local_repeatability_sources(reference, tuple(takes))
+
+
+def test_existing_output_preserves_audio_and_evidence(tmp_path: Path) -> None:
+    reference = tmp_path / "reference.wav"
+    reference.write_bytes(b"reference")
+    takes = tuple(tmp_path / f"take_{i}.wav" for i in range(5))
+    for i, take in enumerate(takes):
+        take.write_bytes(f"take-{i}".encode())
+    evidence = tmp_path / "existing.json"
+    evidence.write_bytes(b"prior evidence")
+    for target in (reference, takes[0], evidence):
+        original = target.read_bytes()
+        with pytest.raises(FileExistsError):
+            run_local_session_repeatability(reference, takes, out_path=target)
+        assert target.read_bytes() == original
+
+
+def test_exclusive_publication_and_collision_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = tmp_path / "evidence.json"
+    _write_new_evidence(out, {"kind": "test"})
+    original = out.read_bytes()
+    with pytest.raises(FileExistsError):
+        _write_new_evidence(out, {"kind": "changed"})
+    assert out.read_bytes() == original
+
+    raced = tmp_path / "raced.json"
+
+    def collide(source: Path, destination: Path) -> None:
+        raced.write_bytes(b"existing")
+        raise FileExistsError("collision")
+
+    monkeypatch.setattr("practicelens.measurement.local_session_repeatability.os.link", collide)
+    with pytest.raises(FileExistsError):
+        _write_new_evidence(raced, {"kind": "test"})
+    assert raced.read_bytes() == b"existing"
+    assert set(tmp_path.iterdir()) == {out, raced}
+
+
+def test_exclusive_publication_protects_symlink(tmp_path: Path) -> None:
+    audio = tmp_path / "private.wav"
+    audio.write_bytes(b"private")
+    link = tmp_path / "evidence.json"
+    try:
+        link.symlink_to(audio)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(FileExistsError):
+        _write_new_evidence(link, {"kind": "test"})
+    assert audio.read_bytes() == b"private"
+    assert set(tmp_path.iterdir()) == {audio, link}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("session_label", "C:\\private\\take.wav"),
+        ("code_revision", "/home/private"),
+        ("session_label", "line\nbreak"),
+    ],
+)
+def test_metadata_rejects_private_paths(field: str, value: str) -> None:
+    metadata = {"session_label": "session-01", "code_revision": "abc123"}
+    metadata[field] = value
+    observations = tuple(_observation(i, (90.0, 90.0, 90.0, 90.0)) for i in range(1, 6))
+    with pytest.raises(ValueError, match=field):
+        local_session_repeatability_payload(observations, config=AnalysisConfig(), **metadata)
